@@ -1,0 +1,10 @@
+# v1 model from the old notebook, same 64x64 input and augmentation
+base: base.yaml
+name: keras_baseline
+model: keras_baseline
+img_size: 64
+aug: keras
+epochs: 25
+lr_head: 0.001
+weight_decay: 0.0
+warmup_epochs: 0

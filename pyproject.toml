@@ -1,0 +1,20 @@
+[project]
+name = "dogcat"
+version = "2.0.0"
+description = "From-scratch CNNs vs ImageNet transfer learning for cats vs dogs, with calibration and robustness checks"
+authors = [{ name = "Aranya Ghosh" }]
+requires-python = ">=3.9"
+license = { text = "MIT" }
+
+[tool.setuptools]
+packages = ["dogcat"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 130
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["B008"]  # File(...) in the signature is how FastAPI wants it

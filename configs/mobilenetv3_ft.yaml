@@ -1,0 +1,9 @@
+base: base.yaml
+name: mobilenetv3_ft
+model: mobilenetv3_large_100
+pretrained: true
+img_size: 160
+epochs: 6
+lr_head: 0.001
+lr_backbone: 0.0002
+dropout: 0.2

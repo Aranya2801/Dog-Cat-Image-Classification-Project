@@ -1,0 +1,10 @@
+# shared settings, every other config starts from this
+data_root: data/cats_and_dogs_filtered
+split_file: data/splits.json
+batch_size: 32
+num_workers: 0
+threads: 2
+weight_decay: 0.05
+warmup_epochs: 1
+label_smoothing: 0.0
+cache: true

@@ -1,0 +1,23 @@
+{
+  "data_root": "data/cats_and_dogs_filtered",
+  "split_file": "data/splits.json",
+  "batch_size": 32,
+  "num_workers": 0,
+  "threads": 2,
+  "weight_decay": 0.05,
+  "warmup_epochs": 1,
+  "label_smoothing": 0.0,
+  "cache": true,
+  "name": "small_cnn",
+  "model": "small_cnn",
+  "img_size": 128,
+  "width": 32,
+  "dropout": 0.3,
+  "epochs": 50,
+  "lr_head": 0.002,
+  "seed": 0,
+  "fraction": 0.5,
+  "n_train": 850,
+  "params": 1164450,
+  "trainable_params": 1164450
+}

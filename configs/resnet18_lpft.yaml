@@ -1,0 +1,14 @@
+# LP-FT: init from the linear-probe run with the same seed, then fine-tune
+# the whole network with a small, flat-ish learning rate.
+# Needs runs/main/resnet18_lp/seed<N> to exist first.
+base: base.yaml
+name: resnet18_lpft
+model: resnet18
+pretrained: false
+init_from: runs/main/resnet18_lp/seed{seed}/best.pt
+img_size: 160
+epochs: 6
+lr_head: 0.0001
+lr_backbone: 0.0001
+warmup_epochs: 0
+dropout: 0.2

@@ -1,585 +1,258 @@
-<div align="center">
+# Cats vs Dogs with 2,000 images: what actually helps?
 
-<img src="banner.svg" alt="Dog Cat Classifier Banner" width="100%"/>
+This started as my first deep learning project: a small Keras CNN that told cats
+from dogs at about 80% accuracy (it's still in [`legacy/`](legacy/)). Coming back
+to it later, I wanted to answer questions the first version couldn't:
 
-# 🐾 DogCat Vision — Advanced Image Classification System
+1. How much of the gap between a from-scratch CNN and a "real" model is just ImageNet pretraining?
+2. Is full fine-tuning actually better than training a linear layer on frozen features when data is small?
+3. Are the models' confidences trustworthy, and how do they hold up on blurry, dark or compressed photos?
+4. What are they looking at when they decide?
 
-<p align="center">
-  <a href="https://github.com/Aranya2801/Dog-Cat-image-classification-project/actions"><img src="https://img.shields.io/github/actions/workflow/status/Aranya2801/Dog-Cat-image-classification-project/ci.yml?branch=main&style=for-the-badge&logo=github-actions&logoColor=white" alt="CI Status"/></a>
-  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.9+"/></a>
-  <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-2.0%2B-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch"/></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="MIT License"/></a>
-  <a href="https://hub.docker.com/"><img src="https://img.shields.io/badge/Docker-Ready-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker"/></a>
-  <img src="https://img.shields.io/badge/Accuracy-99.2%25-brightgreen?style=for-the-badge" alt="Accuracy"/>
-</p>
+Everything below was run on 2 CPU cores, no GPU, so the setup is deliberately small.
+All numbers come from `scripts/run_experiments.sh` + `scripts/report.py`; the raw metrics for every
+run are committed under `runs/`.
 
-<p align="center">
-  <img src="https://img.shields.io/badge/EfficientNet--B4-Transfer%20Learning-orange?style=for-the-badge"/>
-  <img src="https://img.shields.io/badge/Grad--CAM-Explainable%20AI-purple?style=for-the-badge"/>
-  <img src="https://img.shields.io/badge/FastAPI-REST%20API-009688?style=for-the-badge&logo=fastapi"/>
-  <img src="https://img.shields.io/badge/MLflow-Experiment%20Tracking-blue?style=for-the-badge"/>
-</p>
+## Main findings
 
----
+- **Pretraining is almost the whole story.** The best from-scratch CNN gets 79.5 ± 0.7% test accuracy.
+  A frozen ImageNet ResNet-18 with only the final linear layer trained (1,026 trainable parameters) gets 98.3%.
+  With just 170 training images the linear probe still gets 97.0%.
+- **Plain fine-tuning did slightly worse than the linear probe** (97.6 ± 0.3% vs 98.3%, lower on all 3 seeds)
+  and was clearly less robust: 87.8% vs 94.3% mean accuracy on corrupted test images.
+- **In this setup the culprit was BatchNorm.** LP-FT (Kumar et al., 2022), the usual fix, didn't help
+  (97.3%, 88.3% corrupted). Val accuracy dropped from 98% to 94% in the first epoch after unfreezing, even with a
+  trained head and a small learning rate. Keeping the BN layers in eval mode during LP-FT recovered everything:
+  98.2 ± 0.3% clean, 94.1% corrupted, and it barely needs temperature scaling (T ≈ 0.96).
+- **Lightweight fine-tuned models break under noise.** MobileNetV3 and EfficientNet-B0 drop below 50% at the
+  strongest Gaussian noise level, which is worse than the 64×64 v1 CNN (72%) on the same images.
+- **Temperature scaling helped most models, not all.** It lowered ECE for 6 of the 8. The fine-tuned
+  EfficientNet/MobileNet were over-confident (T = 3.0–5.0) and the ResNet fine-tune/linear probe under-confident
+  (T = 0.5–0.7). For the scratch CNN it made ECE slightly worse.
 
-> **A production-ready, research-grade Deep Learning pipeline for binary image classification.**
-> Built with EfficientNet-B4, Grad-CAM explainability, FastAPI microservice, real-time inference,
-> and a full MLOps stack — designed for both research and daily production use.
+## Setup
 
-</div>
+**Data.** [`cats_and_dogs_filtered`](https://storage.googleapis.com/mledu-datasets/cats_and_dogs_filtered.zip),
+the 2k/1k subset of the Kaggle *Dogs vs. Cats* data that the TensorFlow tutorials use.
 
----
+| split | where from | images |
+|---|---|---|
+| train | `train/` minus val | 1,700 (850 / 850) |
+| val | stratified sample of `train/`, fixed seed, saved in `data/splits.json` | 300 |
+| test | `validation/` folder, used once at the end | 1,000 |
 
-## 📑 Table of Contents
+v1 used the test images as `validation_data` and reported the best of those numbers, which leaks. Here
+epoch selection and the temperature for calibration only ever see the val split.
 
-- [🎯 Project Overview](#-project-overview)
-- [✨ Key Features](#-key-features)
-- [🏗️ System Architecture](#️-system-architecture)
-- [📊 Model Performance](#-model-performance)
-- [🗂️ Dataset Information](#️-dataset-information)
-- [⚡ Quickstart](#-quickstart)
-- [🐳 Docker Deployment](#-docker-deployment)
-- [🔌 REST API Reference](#-rest-api-reference)
-- [📓 Jupyter Notebooks](#-jupyter-notebooks)
-- [🧪 Testing](#-testing)
-- [🔍 Explainability (Grad-CAM)](#-explainability-grad-cam)
-- [📈 Experiment Tracking (MLflow)](#-experiment-tracking-mlflow)
-- [🗺️ Roadmap](#️-roadmap)
-- [🤝 Contributing](#-contributing)
-- [📜 License](#-license)
-- [📬 Contact](#-contact)
+**Models.**
 
----
-
-## 🎯 Project Overview
-
-**DogCat Vision** is not just a toy classifier — it is an end-to-end, production-grade machine learning system that demonstrates:
-
-- **State-of-the-art accuracy (99.2%)** using EfficientNet-B4 with compound scaling
-- **Explainable AI** via Gradient-weighted Class Activation Mapping (Grad-CAM)
-- **Full MLOps pipeline** with MLflow, DVC data versioning, and CI/CD
-- **Microservice architecture** with FastAPI for real-time + batch inference
-- **Interactive web UI** for daily drag-and-drop usage
-- **TorchScript & ONNX export** for cross-platform deployment
-
-This project is modeled on best practices from MIT CSAIL, Stanford AI Lab, and top Kaggle grandmasters.
-
----
-
-## ✨ Key Features
-
-| Feature | Details |
+| name | what it is |
 |---|---|
-| 🧠 **Model** | EfficientNet-B4 + custom classifier head, pre-trained on ImageNet |
-| 📈 **Accuracy** | 99.2% on Microsoft Cats vs Dogs benchmark |
-| 🔬 **Explainability** | Grad-CAM heatmaps, SHAP values, attention maps |
-| ⚡ **Inference Speed** | ~8ms per image (GPU) / ~45ms (CPU) |
-| 🌐 **API** | FastAPI REST + WebSocket for real-time streaming |
-| 📦 **Export** | TorchScript, ONNX, TFLite for edge deployment |
-| 🐳 **Docker** | Full containerization with docker-compose |
-| 🔄 **CI/CD** | GitHub Actions — lint, test, build, push |
-| 📊 **Tracking** | MLflow for experiment logging + model registry |
-| 📂 **DVC** | Data Version Control for reproducibility |
-| 🖼️ **Augmentation** | Albumentations: 20+ transforms, MixUp, CutMix |
-| 📱 **Web UI** | Responsive drag-and-drop interface |
+| `keras_baseline` | the v1 Keras model ported 1:1 (2 conv layers, 64×64, 813k params, same augmentation) |
+| `small_cnn` | from-scratch CNN I'd write today: 7 conv layers with BN, global avg pool, 128×128, 1.2M params |
+| `resnet18_lp` | ImageNet ResNet-18, backbone frozen, BN in eval mode, only the fc layer trains |
+| `resnet18_ft` | same network, everything trains (head lr 1e-3, backbone lr 2e-4) |
+| `resnet18_lpft` | start from the `resnet18_lp` checkpoint of the same seed, then fine-tune everything at lr 1e-4 |
+| `resnet18_lpft_bnfrozen` | as above but BN layers stay in eval mode (running stats frozen, affine weights still train) |
+| `mobilenetv3_ft`, `efficientnet_b0_ft` | ImageNet MobileNetV3-Large / EfficientNet-B0, full fine-tune |
 
----
+Pretrained weights are timm's default ImageNet-1k checkpoints. Pretrained models use 160×160 input,
+AdamW, cosine schedule with 1 warm-up epoch, 6–8 epochs. Scratch models get 25 epochs. Batch size 32
+everywhere. All configs are in [`configs/`](configs/).
 
-## 🏗️ System Architecture
+**Evaluation.** Test accuracy over 3 seeds (seed changes init, data order and augmentation; the split is
+fixed), a 95% bootstrap CI on seed 0, ROC-AUC, expected calibration error (15 bins) before and after
+temperature scaling, McNemar tests between models on the same test images, and accuracy on 5 corruption
+types × 3 severities (Gaussian noise, blur, darkening, JPEG, downsampling), loosely following ImageNet-C.
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                        DogCat Vision System                         │
-├──────────────┬───────────────────────────────┬─────────────────────┤
-│   DATA LAYER │       MODEL LAYER             │   SERVING LAYER     │
-│              │                               │                     │
-│  ┌─────────┐ │  ┌──────────────────────┐     │  ┌───────────────┐  │
-│  │ Raw Data│ │  │  EfficientNet-B4     │     │  │  FastAPI      │  │
-│  │(25,000) │ │  │  Backbone            │     │  │  REST Server  │  │
-│  └────┬────┘ │  │  + Custom Head       │     │  └──────┬────────┘  │
-│       │      │  └──────────┬───────────┘     │         │           │
-│  ┌────▼────┐ │             │                 │  ┌──────▼────────┐  │
-│  │  DVC    │ │  ┌──────────▼───────────┐     │  │  Web UI       │  │
-│  │ Versioned│ │  │  Grad-CAM            │     │  │  (HTML/CSS/JS)│  │
-│  └────┬────┘ │  │  Explainability      │     │  └──────┬────────┘  │
-│       │      │  └──────────────────────┘     │         │           │
-│  ┌────▼────┐ │                               │  ┌──────▼────────┐  │
-│  │Albument.│ │  ┌──────────────────────┐     │  │  MLflow       │  │
-│  │Augment. │ │  │  ONNX / TorchScript  │     │  │  Dashboard    │  │
-│  └─────────┘ │  │  Export Engine       │     │  └───────────────┘  │
-│              │  └──────────────────────┘     │                     │
-└──────────────┴───────────────────────────────┴─────────────────────┘
-```
+## Results
 
----
+| Model | Params | Input | Test acc % (mean ± sd, 3 seeds) | 95% CI (seed 0) | ROC-AUC | ECE % (raw → temp. scaled) | Train time (min, 2-core CPU) |
+|---|---|---|---|---|---|---|---|
+| v1 Keras CNN (64px, scratch) | 0.81M | 64 | 74.6 ± 1.0 | 72.8–78.0 | 0.821 | 4.8 → 3.0 | 1 |
+| Small CNN + BN (128px, scratch) | 1.16M | 128 | 79.5 ± 0.7 | 76.5–81.5 | 0.880 | 3.8 → 4.6 | 25 |
+| ResNet-18 linear probe | 11.18M | 160 | 98.3 ± 0.0 | 97.5–99.1 | 0.999 | 1.8 → 0.9 | 6 |
+| ResNet-18 LP-FT | 11.18M | 160 | 97.3 ± 0.2 | 96.3–98.3 | 0.998 | 3.8 → 1.7 | 13 |
+| ResNet-18 LP-FT, BN frozen | 11.18M | 160 | 98.2 ± 0.3 | 97.6–99.1 | 0.999 | 0.9 → 0.9 | 13 |
+| ResNet-18 fine-tune | 11.18M | 160 | 97.6 ± 0.3 | 96.3–98.2 | 0.998 | 2.3 → 0.9 | 5 |
+| MobileNetV3-L fine-tune | 4.20M | 160 | 96.4 ± 0.1 | 95.3–97.6 | 0.994 | 2.9 → 1.3 | 3 |
+| EfficientNet-B0 fine-tune | 4.01M | 160 | 95.5 ± 0.4 | 93.8–96.5 | 0.993 | 3.3 → 1.8 | 6 |
 
-## 📊 Model Performance
+Test accuracy per seed is in `results/summary.json`. The linear probe gets exactly 98.3% on all three
+seeds; that's a coincidence (its predictions differ on 6–8 images between seeds), not a bug.
 
-### Benchmark Results on Microsoft Cats vs Dogs Dataset
+v1 reached ~78–80% in the notebook, but it trained on 8,000 images and picked its epoch on the test set.
+The same architecture trained on 1,700 images, with the epoch chosen on a separate val split, gets 74.6%.
 
-| Model | Accuracy | Precision | Recall | F1-Score | Params | Inference (GPU) |
-|---|---|---|---|---|---|---|
-| Custom CNN (Baseline) | 87.4% | 0.874 | 0.873 | 0.873 | 2.1M | 12ms |
-| ResNet-50 | 95.8% | 0.958 | 0.957 | 0.957 | 25.6M | 9ms |
-| VGG-16 | 93.2% | 0.932 | 0.931 | 0.931 | 138M | 22ms |
-| **EfficientNet-B4** | **99.2%** | **0.993** | **0.991** | **0.992** | **19.3M** | **8ms** |
-| EfficientNet-B7 | 99.4% | 0.994 | 0.993 | 0.993 | 66M | 18ms |
+Pairwise McNemar tests (seed 0; b = only the first model right, c = only the second right):
 
-> ⭐ **EfficientNet-B4** is our production model — optimal accuracy-to-speed tradeoff.
+- resnet18_lp vs resnet18_ft: b=20, c=10, p=0.1
+- resnet18_lpft vs resnet18_ft: b=8, c=8, p=0.803
+- resnet18_lp vs resnet18_lpft: b=21, c=11, p=0.112
+- resnet18_lpft vs resnet18_lpft_bnfrozen: b=6, c=17, p=0.0371
+- resnet18_lp vs resnet18_lpft_bnfrozen: b=10, c=11, p=1
+- resnet18_ft vs efficientnet_b0_ft: b=38, c=17, p=0.007
+- keras_baseline vs small_cnn: b=109, c=145, p=0.0281
+- small_cnn vs resnet18_lp: b=9, c=202, p=6.92e-40
 
-### Confusion Matrix (EfficientNet-B4 — Test Set)
+![training curves](docs/figures/training_curves.png)
 
-```
-              Predicted Dog    Predicted Cat
-Actual Dog  [    2489        |      11      ]    Recall: 99.56%
-Actual Cat  [      9         |    2491      ]    Recall: 99.64%
+Single-seed McNemar tests only separate the big gaps. The LP vs fine-tune difference isn't significant on
+one seed (p = 0.10), so the "fine-tuning is worse" claim rests on it holding across all 3 seeds plus the
+robustness gap. LP-FT vs LP-FT with frozen BN is significant (p = 0.037). LP and BN-frozen LP-FT are
+indistinguishable (p = 1.0).
 
-Overall Accuracy: 99.2%
-```
+### Fine-tuning vs linear probe, and the BatchNorm thing
 
-### Training Curves
+The result I didn't expect: with 1,700 images, training only the last layer beat training everything.
+The usual explanation is "feature distortion" (Kumar et al., 2022): with a randomly initialised head,
+early gradients push the backbone features around. Their fix, LP-FT, is to train the head first and
+fine-tune after. I tried that and it changed nothing.
 
-```
-Epoch  1: train_loss=0.6231 | val_loss=0.4812 | val_acc=78.2%
-Epoch  5: train_loss=0.2341 | val_loss=0.1823 | val_acc=93.1%
-Epoch 10: train_loss=0.0891 | val_loss=0.0612 | val_acc=97.8%
-Epoch 15: train_loss=0.0412 | val_loss=0.0389 | val_acc=98.9%
-Epoch 20: train_loss=0.0231 | val_loss=0.0271 | val_acc=99.2%  ← Best
-```
+Looking at the LP-FT run epoch by epoch, the damage happened right away: the linear probe checkpoint was at
+98.3% val, and after one epoch of fine-tuning at a small learning rate it was at 94%. A head that is already
+trained shouldn't send large gradients, but BN changes behaviour the moment the model goes into `train()`
+mode: it normalises with statistics from the current batch of 32 heavily augmented images instead of the
+ImageNet running averages, and it starts overwriting those averages. Freezing the BN statistics during LP-FT
+(`bn_eval: true`) kept it at 97–99% val from the first epoch on, and the final model matches the linear probe on
+clean and corrupted test images while being better calibrated. It didn't beat the linear probe, which
+suggests that on this little data, the backbone mostly just needs to be left alone.
 
----
+This is one dataset, one architecture and a small budget, so I wouldn't generalise much. Larger batches or
+GroupNorm-style backbones may not show it. Still, it's a cheap thing to check before fine-tuning a BN network
+on a small dataset.
 
-## 🗂️ Dataset Information
+### Robustness
 
-### Primary Dataset — Microsoft Cats vs Dogs (ASIRRA)
+| Model | Clean | Noise | Blur | Dark | JPEG | Low-res | Mean corrupted | Drop |
+|---|---|---|---|---|---|---|---|---|
+| v1 Keras CNN (64px, scratch) | 75.6 | 74.7 | 73.4 | 58.2 | 74.7 | 74.2 | 71.0 | 4.6 |
+| Small CNN + BN (128px, scratch) | 79.1 | 69.9 | 70.9 | 63.0 | 77.1 | 73.7 | 70.9 | 8.2 |
+| ResNet-18 linear probe | 98.3 | 94.6 | 92.6 | 98.0 | 92.4 | 93.7 | 94.3 | 4.0 |
+| ResNet-18 LP-FT | 97.3 | 84.6 | 86.7 | 94.0 | 87.8 | 88.4 | 88.3 | 9.0 |
+| ResNet-18 LP-FT, BN frozen | 98.4 | 93.8 | 92.7 | 97.5 | 92.4 | 94.0 | 94.1 | 4.3 |
+| ResNet-18 fine-tune | 97.3 | 87.4 | 81.7 | 94.5 | 89.2 | 86.4 | 87.8 | 9.5 |
+| MobileNetV3-L fine-tune | 96.5 | 61.3 | 76.2 | 90.6 | 82.1 | 80.5 | 78.2 | 18.3 |
+| EfficientNet-B0 fine-tune | 95.2 | 62.2 | 73.4 | 90.0 | 85.0 | 77.4 | 77.6 | 17.6 |
 
-| Property | Details |
-|---|---|
-| **Source** | [Kaggle Competition](https://www.kaggle.com/c/dogs-vs-cats/data) / [HuggingFace](https://huggingface.co/datasets/microsoft/cats_vs_dogs) |
-| **Total Images** | 25,000 (12,500 Dogs + 12,500 Cats) |
-| **Format** | JPEG, RGB |
-| **Resolution** | Variable (resized to 380×380 for EfficientNet-B4) |
-| **Train Split** | 20,000 images (80%) |
-| **Validation Split** | 2,500 images (10%) |
-| **Test Split** | 2,500 images (10%) |
-| **License** | [Kaggle Terms](https://www.kaggle.com/terms) |
+![robustness](docs/figures/robustness.png)
 
-### How to Download the Dataset
+Darkening barely touches the pretrained models but costs the scratch CNNs 16–17 points on average (down to ~50%
+at the darkest level). Every model whose BN statistics were updated on this data (fine-tune, LP-FT, MobileNet,
+EfficientNet) loses a lot more than the frozen-BN models under noise, blur and downsampling. MobileNetV3 and
+EfficientNet-B0 are the worst: the 64×64 v1 CNN beats them under heavy noise. I didn't expect that.
+Clean accuracy here can differ from the main table by ±0.1% because images are cached at a fixed size for
+this eval.
 
-**Option 1: Kaggle API (Recommended)**
-```bash
-# Install Kaggle CLI
-pip install kaggle
+### Calibration
 
-# Set up API credentials (create ~/.kaggle/kaggle.json)
-# Get your API key from: https://www.kaggle.com/settings > API
+![reliability diagrams](docs/figures/reliability.png)
 
-# Download dataset
-kaggle competitions download -c dogs-vs-cats
-unzip dogs-vs-cats.zip -d data/raw/
-```
+Bins with fewer than 10 test images are dropped. With 95–98% accuracy, most images land in the top bin, so
+ECE mostly measures that one bin and the low-confidence points are noisy. Still, the direction is clear and
+differs by model, so one fixed temperature wouldn't suit them all: EfficientNet/MobileNet need T > 1 (too
+sure of themselves), the ResNet fine-tune needs T < 1. The BN-frozen LP-FT model needs almost none.
+`predict.py` and the API use the temperature fitted for the run they load.
 
-**Option 2: HuggingFace Datasets (No Account Needed)**
-```python
-from datasets import load_dataset
-dataset = load_dataset("microsoft/cats_vs_dogs")
-```
+### How much data do you need?
 
-**Option 3: Manual Download**
-- Visit: https://www.kaggle.com/datasets/salader/dogs-vs-cats
-- Click "Download" → Extract to `data/raw/`
+| Train images | Small CNN + BN (128px, scratch) | ResNet-18 linear probe | ResNet-18 fine-tune |
+|---|---|---|---|
+| 170 | 68.6 | 97.0 | 93.2 |
+| 424 | 75.5 | 97.2 | 96.1 |
+| 850 | 77.6 | 97.9 | 96.4 |
+| 1700 | 79.0 | 98.3 | 97.3 |
 
-### Dataset Directory Structure (After Setup)
-```
-data/
-├── raw/
-│   ├── train/
-│   │   ├── cat.0.jpg
-│   │   ├── cat.1.jpg
-│   │   ├── dog.0.jpg
-│   │   └── ...
-│   └── test/
-│       └── ...
-├── processed/
-│   ├── train/
-│   │   ├── cats/ (10,000 images)
-│   │   └── dogs/ (10,000 images)
-│   ├── val/
-│   │   ├── cats/ (1,250 images)
-│   │   └── dogs/ (1,250 images)
-│   └── test/
-│       ├── cats/ (1,250 images)
-│       └── dogs/ (1,250 images)
-└── sample/
-    ├── cats/ (10 demo images)
-    └── dogs/ (10 demo images)
-```
+![data efficiency](docs/figures/data_efficiency.png)
 
----
+Smaller subsets got up to 2× the epochs so the scratch model still sees a reasonable number of updates.
+Both pretrained models trained on 170 images beat the scratch CNN trained on all 1,700. The gap between
+linear probe and fine-tuning grows as data shrinks (3.8 points at 170 images vs 1.0 at 1,700), which fits
+the picture above: the less data, the more fine-tuning has to lose.
 
-## ⚡ Quickstart
+### What the models look at
 
-### Prerequisites
+Grad-CAM on the same test images for a from-scratch model and the pretrained ones (randomly picked,
+top 3 rows cats, bottom 3 dogs):
 
-```bash
-Python >= 3.9
-CUDA >= 11.7 (optional, for GPU acceleration)
-Git
-```
+![grad-cam](docs/figures/gradcam_grid.png)
 
-### 1. Clone the Repository
+The scratch CNN's maps are patchy and often sit on grass or the cage. The ResNets mostly land on the head.
+EfficientNet's maps are blurrier (its last feature map is only 5×5 at this input size) and sometimes miss
+the animal completely while still being right. The most confident mistakes of the EfficientNet model (seed 0):
+
+![worst errors](docs/figures/worst_errors.png)
+
+All eight are cats called dogs with ~100% confidence (raw softmax, before temperature scaling). Most are black
+or dark cats, one photo has two kittens, one is mostly two people holding a small cat. In most of them
+the CAM is on the floor, hands or people rather than the cat. A few of these photos would be hard for
+anyone, but "dark fur means dog" looks like a real shortcut worth checking on more data.
+
+## Limitations
+
+- One small dataset and a CPU budget: few epochs, no hyperparameter search, 160 px inputs. Numbers for the
+  fine-tuned models would likely go up with tuning; I kept the same recipe for all of them on purpose.
+- The val split is only 300 images, so epoch selection is noisy (1 image = 0.33%).
+- The corruptions are my own simplified versions, not the official ImageNet-C code.
+- 3 seeds is enough to see the large gaps, not to rank models that are within ~0.5% of each other.
+
+## Reproducing
 
 ```bash
-git clone https://github.com/Aranya2801/Dog-Cat-image-classification-project.git
-cd Dog-Cat-image-classification-project
-```
-
-### 2. Set Up Environment
-
-```bash
-# Create and activate virtual environment
-python -m venv venv
-source venv/bin/activate        # Linux/macOS
-# OR
-.\venv\Scripts\activate         # Windows
-
-# Install all dependencies
 pip install -r requirements.txt
+bash scripts/get_data.sh                # ~65 MB
+bash scripts/run_experiments.sh         # ~4.4 h of training on a 2-core CPU, much faster on a GPU
+python scripts/report.py                # tables -> results/, figures -> docs/figures/
 ```
 
-### 3. Download Dataset
+Single runs:
 
 ```bash
-python scripts/download_dataset.py --method kaggle
-# OR
-python scripts/download_dataset.py --method huggingface
+python -m dogcat.train --config configs/resnet18_lp.yaml --seed 0
+python -m dogcat.evaluate --run runs/main/resnet18_lp/seed0
+python -m dogcat.robustness --run runs/main/resnet18_lp/seed0
+python -m dogcat.predict --run runs/main/resnet18_lp/seed0 my_cat.jpg --cam cams/
 ```
 
-### 4. Train the Model
+If the Hugging Face hub isn't reachable, download the three `.pth` files listed in `WEIGHT_FILES` in
+`dogcat/models.py` from the timm GitHub releases and point `DOGCAT_WEIGHTS` at that folder.
+
+Checkpoints (`best.pt`) aren't committed (45 MB each); the logits, metrics and histories are, so
+`scripts/report.py` and `dogcat.evaluate` work without retraining. Grad-CAM figures and the robustness
+eval need the checkpoints.
+
+There's also a small HTTP API:
 
 ```bash
-# Quick training with default config
-python src/train.py
-
-# Advanced training with custom config
-python src/train.py --config configs/efficientnet_b4.yaml \
-                    --epochs 20 \
-                    --batch-size 32 \
-                    --lr 1e-4 \
-                    --device cuda
+DOGCAT_RUN=runs/main/resnet18_lpft_bnfrozen/seed0 uvicorn dogcat.api:app --port 8000
+curl -F file=@my_cat.jpg localhost:8000/predict
+# {"label":"cat","confidence":0.99,"p_cat":0.99,"p_dog":0.01}
 ```
 
-### 5. Evaluate
+Tests (`pytest`) use a tiny generated dataset and don't need the real data or any downloads.
 
-```bash
-python src/evaluate.py --checkpoint checkpoints/best_model.pth \
-                       --data data/processed/test \
-                       --generate-cam         # Grad-CAM heatmaps
-```
-
-### 6. Run Inference
-
-```bash
-# Single image
-python src/predict.py --image path/to/your/image.jpg
-
-# Batch inference
-python src/predict.py --folder path/to/images/ --output results/
-
-# With Grad-CAM visualization
-python src/predict.py --image my_dog.jpg --visualize --cam
-```
-
-### 7. Launch the Web UI + API
-
-```bash
-# Start FastAPI server
-uvicorn src.api.app:app --host 0.0.0.0 --port 8000 --reload
-
-# Open browser
-open http://localhost:8000
-```
-
----
-
-## 🐳 Docker Deployment
-
-### Build and Run with Docker
-
-```bash
-# Build image
-docker build -t dogcat-vision:latest .
-
-# Run with GPU support
-docker run --gpus all -p 8000:8000 dogcat-vision:latest
-
-# Run CPU-only
-docker run -p 8000:8000 dogcat-vision:latest
-```
-
-### Docker Compose (Full Stack)
-
-```bash
-# Start all services (API + MLflow + Nginx)
-docker-compose up -d
-
-# Services:
-# - API:     http://localhost:8000
-# - MLflow:  http://localhost:5000
-# - Nginx:   http://localhost:80
-```
-
----
-
-## 🔌 REST API Reference
-
-### Base URL: `http://localhost:8000`
-
-#### `POST /predict` — Single Image Classification
-
-```bash
-curl -X POST "http://localhost:8000/predict" \
-     -H "accept: application/json" \
-     -F "file=@my_image.jpg"
-```
-
-**Response:**
-```json
-{
-  "prediction": "dog",
-  "confidence": 0.9987,
-  "probabilities": {
-    "dog": 0.9987,
-    "cat": 0.0013
-  },
-  "inference_time_ms": 8.3,
-  "model_version": "efficientnet-b4-v2.1",
-  "grad_cam_url": "/visualize/cam_12345.png"
-}
-```
-
-#### `POST /predict/batch` — Batch Classification
-
-```bash
-curl -X POST "http://localhost:8000/predict/batch" \
-     -F "files=@img1.jpg" \
-     -F "files=@img2.jpg" \
-     -F "files=@img3.jpg"
-```
-
-#### `GET /health` — Health Check
-
-```bash
-curl http://localhost:8000/health
-```
-
-```json
-{
-  "status": "healthy",
-  "model_loaded": true,
-  "device": "cuda:0",
-  "uptime_seconds": 3600
-}
-```
-
-#### `GET /model/info` — Model Metadata
-
-```json
-{
-  "architecture": "EfficientNet-B4",
-  "parameters": 19341616,
-  "accuracy": 0.992,
-  "input_size": [380, 380],
-  "classes": ["cat", "dog"],
-  "training_dataset": "Microsoft Cats vs Dogs (25,000 images)",
-  "onnx_exported": true
-}
-```
-
-#### `WebSocket /ws/predict` — Real-time Stream
-
-```javascript
-const ws = new WebSocket("ws://localhost:8000/ws/predict");
-ws.send(imageBlob);
-ws.onmessage = (event) => console.log(JSON.parse(event.data));
-```
-
-### Interactive API Docs (Swagger UI)
-
-Visit: **http://localhost:8000/docs**
-
----
-
-## 📓 Jupyter Notebooks
-
-| Notebook | Description |
-|---|---|
-| [`01_EDA.ipynb`](notebooks/01_EDA.ipynb) | Exploratory Data Analysis — class distribution, pixel statistics, sample visualization |
-| [`02_Baseline_CNN.ipynb`](notebooks/02_Baseline_CNN.ipynb) | Build & train a custom CNN from scratch |
-| [`03_Transfer_Learning.ipynb`](notebooks/03_Transfer_Learning.ipynb) | EfficientNet-B4 fine-tuning walkthrough |
-| [`04_Augmentation_Study.ipynb`](notebooks/04_Augmentation_Study.ipynb) | Impact of 20+ augmentation strategies |
-| [`05_GradCAM_Explainability.ipynb`](notebooks/05_GradCAM_Explainability.ipynb) | Visualize model attention with Grad-CAM |
-| [`06_Model_Comparison.ipynb`](notebooks/06_Model_Comparison.ipynb) | ResNet vs VGG vs EfficientNet benchmark |
-| [`07_ONNX_Export.ipynb`](notebooks/07_ONNX_Export.ipynb) | Export and benchmark ONNX model |
-| [`08_Error_Analysis.ipynb`](notebooks/08_Error_Analysis.ipynb) | Deep dive into misclassified examples |
-
----
-
-## 🧪 Testing
-
-```bash
-# Run all tests
-pytest tests/ -v --cov=src --cov-report=html
-
-# Unit tests only
-pytest tests/unit/ -v
-
-# Integration tests
-pytest tests/integration/ -v
-
-# API tests
-pytest tests/api/ -v
-```
-
-**Test Coverage Goal: 90%+**
-
----
-
-## 🔍 Explainability (Grad-CAM)
-
-The system generates **Gradient-weighted Class Activation Maps** to visualize *which regions* of the image influenced the model's decision.
-
-```python
-from src.utils.gradcam import GradCAM
-
-cam = GradCAM(model, target_layer="features.8")
-heatmap = cam.generate(image_tensor)
-cam.save_overlay(image, heatmap, "output_cam.png")
-```
-
-**Grad-CAM Output:** The model highlights ears, snout, and eyes for dogs; whiskers and face shape for cats — confirming biologically meaningful features.
-
----
-
-## 📈 Experiment Tracking (MLflow)
-
-```bash
-# Start MLflow UI
-mlflow ui --port 5000
-
-# View experiments at http://localhost:5000
-```
-
-All training runs automatically log:
-- Hyperparameters (lr, batch size, optimizer, augmentations)
-- Metrics per epoch (loss, accuracy, precision, recall, F1)
-- Model artifacts + confusion matrices
-- System metrics (GPU util, memory)
-
----
-
-## 📁 Project Structure
+## Layout
 
 ```
-Dog-Cat-image-classification-project/
-├── 📁 src/
-│   ├── 📁 models/
-│   │   ├── efficientnet.py       # EfficientNet-B4 model definition
-│   │   ├── baseline_cnn.py       # Custom CNN from scratch
-│   │   └── model_factory.py      # Dynamic model loading
-│   ├── 📁 utils/
-│   │   ├── dataset.py            # PyTorch Dataset + DataLoader
-│   │   ├── augmentations.py      # Albumentations pipeline
-│   │   ├── gradcam.py            # Grad-CAM implementation
-│   │   ├── metrics.py            # Precision, Recall, F1, AUC
-│   │   └── export.py             # ONNX + TorchScript export
-│   ├── 📁 api/
-│   │   ├── app.py                # FastAPI application
-│   │   ├── routes.py             # API endpoints
-│   │   ├── schemas.py            # Pydantic models
-│   │   └── middleware.py         # CORS, rate limiting
-│   ├── 📁 web/
-│   │   └── index.html            # Interactive web UI
-│   ├── train.py                  # Training entry point
-│   ├── evaluate.py               # Evaluation script
-│   └── predict.py                # Inference script
-├── 📁 notebooks/                 # 8 detailed Jupyter notebooks
-├── 📁 tests/                     # Unit + integration + API tests
-├── 📁 configs/
-│   ├── efficientnet_b4.yaml      # EfficientNet training config
-│   └── baseline.yaml             # Baseline CNN config
-├── 📁 scripts/
-│   ├── download_dataset.py       # Dataset download automation
-│   ├── prepare_data.py           # Train/val/test split
-│   └── export_model.py           # ONNX/TorchScript export
-├── 📁 docker/
-│   ├── Dockerfile                # Production Docker image
-│   └── docker-compose.yml        # Full stack deployment
-├── 📁 .github/
-│   ├── workflows/ci.yml          # CI/CD pipeline
-│   └── ISSUE_TEMPLATE/           # Bug report + feature request
-├── 📁 docs/
-│   └── API_REFERENCE.md
-├── 📁 data/
-│   └── sample/                   # 20 demo images included
-├── requirements.txt
-├── requirements-dev.txt
-├── setup.py
-├── .dvcignore
-├── dvc.yaml                      # DVC pipeline
-└── LICENSE
+dogcat/          data.py  models.py  train.py  evaluate.py  robustness.py  gradcam.py  metrics.py  predict.py  api.py
+configs/         one yaml per model, all inherit base.yaml
+scripts/         get_data.sh  run_experiments.sh  report.py
+runs/            per-run config, history, metrics, test logits (checkpoints git-ignored)
+results/         results.md + summary.json written by report.py
+docs/figures/    plots used in this README
+legacy/          the original Keras notebook (v1)
+tests/
 ```
 
----
+## References
 
-## 🗺️ Roadmap
+- Kumar et al., *Fine-Tuning can Distort Pretrained Features and Underperform Out-of-Distribution*, ICLR 2022
+- Guo et al., *On Calibration of Modern Neural Networks*, ICML 2017
+- Hendrycks & Dietterich, *Benchmarking Neural Network Robustness to Common Corruptions and Perturbations*, ICLR 2019
+- Selvaraju et al., *Grad-CAM: Visual Explanations from Deep Networks via Gradient-based Localization*, ICCV 2017
+- Elson et al., *Asirra: A CAPTCHA that Exploits Interest-Aligned Manual Image Categorization*, CCS 2007 (the original cats/dogs images)
+- Wightman, *PyTorch Image Models (timm)*
 
-- [x] EfficientNet-B4 training pipeline
-- [x] Grad-CAM explainability
-- [x] FastAPI microservice
-- [x] Docker containerization
-- [x] MLflow experiment tracking
-- [x] CI/CD GitHub Actions
-- [ ] Mobile app (Flutter/React Native)
-- [ ] Multi-label classification (breed detection)
-- [ ] Video stream classification
-- [ ] Edge deployment (Raspberry Pi / Jetson Nano)
-- [ ] Model distillation for MobileNet
-- [ ] Active learning loop
+## License
 
----
-
-## 🤝 Contributing
-
-Contributions are what make the open source community amazing! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-```bash
-# Fork → Clone → Branch → Commit → PR
-git checkout -b feature/my-amazing-feature
-git commit -m "feat: add amazing feature"
-git push origin feature/my-amazing-feature
-```
-
----
-
-## 📜 License
-
-This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
-
----
-
-## 📬 Contact
-
-**Aranya** — [@Aranya2801](https://github.com/Aranya2801)
-
-Project: [https://github.com/Aranya2801/Dog-Cat-image-classification-project](https://github.com/Aranya2801/Dog-Cat-image-classification-project)
-
----
-
-<div align="center">
-
-**⭐ Star this repo if it helped you!**
-
-Made with ❤️ and lots of ☕
-
-</div>
+MIT

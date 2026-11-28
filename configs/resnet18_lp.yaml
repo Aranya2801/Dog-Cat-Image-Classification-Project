@@ -1,0 +1,10 @@
+# linear probe: frozen ImageNet backbone, only the fc layer trains
+base: base.yaml
+name: resnet18_lp
+model: resnet18
+pretrained: true
+freeze_backbone: true
+img_size: 160
+epochs: 8
+lr_head: 0.003
+weight_decay: 0.0

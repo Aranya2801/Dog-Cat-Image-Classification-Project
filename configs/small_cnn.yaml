@@ -1,0 +1,8 @@
+base: base.yaml
+name: small_cnn
+model: small_cnn
+img_size: 128
+width: 32
+dropout: 0.3
+epochs: 25
+lr_head: 0.002

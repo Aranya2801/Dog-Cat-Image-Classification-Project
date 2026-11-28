@@ -1,0 +1,22 @@
+{
+  "data_root": "data/cats_and_dogs_filtered",
+  "split_file": "data/splits.json",
+  "batch_size": 32,
+  "num_workers": 0,
+  "threads": 2,
+  "weight_decay": 0.0,
+  "warmup_epochs": 0,
+  "label_smoothing": 0.0,
+  "cache": true,
+  "name": "keras_baseline",
+  "model": "keras_baseline",
+  "img_size": 64,
+  "aug": "keras",
+  "epochs": 25,
+  "lr_head": 0.001,
+  "seed": 0,
+  "fraction": 1.0,
+  "n_train": 1700,
+  "params": 813346,
+  "trainable_params": 813346
+}

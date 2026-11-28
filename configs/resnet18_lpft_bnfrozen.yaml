@@ -1,0 +1,6 @@
+# ablation: LP-FT, but BatchNorm layers stay in eval mode (running stats frozen,
+# affine params still train). Tests whether the accuracy drop when unfreezing
+# comes from BN switching to batch statistics.
+base: resnet18_lpft.yaml
+name: resnet18_lpft_bnfrozen
+bn_eval: true

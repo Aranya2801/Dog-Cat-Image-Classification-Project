@@ -1,0 +1,23 @@
+{
+  "data_root": "data/cats_and_dogs_filtered",
+  "split_file": "data/splits.json",
+  "batch_size": 32,
+  "num_workers": 0,
+  "threads": 2,
+  "weight_decay": 0.0,
+  "warmup_epochs": 1,
+  "label_smoothing": 0.0,
+  "cache": true,
+  "name": "resnet18_lp",
+  "model": "resnet18",
+  "pretrained": true,
+  "freeze_backbone": true,
+  "img_size": 160,
+  "epochs": 8,
+  "lr_head": 0.003,
+  "seed": 1,
+  "fraction": 1.0,
+  "n_train": 1700,
+  "params": 11177538,
+  "trainable_params": 1026
+}
